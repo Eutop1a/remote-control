@@ -1,294 +1,410 @@
-#include "entry.h"
 #include "MyServer.h"
+#include "../Common/Command.h"
 #include <iostream>
-#include "Command.h"
+#include <string>
+#include <vector>
 #include <io.h>
 #include <fcntl.h>
-#include <limits>
 
-#define IP "127.0.0.1"
-#define PORT 65533
-#define HEARTBEAT_TIME 10000
-#define CMDSIZE 8192
-#define FILE_PATH_LEN 256
+#define PORT           65533
+#define HEARTBEAT_TIME 30000
 
-HANDLE HeartBeat = NULL;
-MySocket* myServer = NULL;
-HANDLE hMutex = NULL;
+static MySocket* svr = nullptr;
+static CRITICAL_SECTION critSec;
+static CRITICAL_SECTION g_clientsCS;
+static std::vector<ClientInfo*> g_clients;
+static volatile LONG g_nextClientId = 0;
+static volatile bool g_running = true;
 
-DWORD WINAPI RecvHeartBeat(LPVOID lpThreadParameter) {
-	MySocket* s = (MySocket*)lpThreadParameter;
-	// 创建一个新类
-	MySocket* RecvHB = s->New();
-
-	while (true) {
-		Sleep(HEARTBEAT_TIME);
-		if (!RecvHB->MyRecvHeartBeat()) {
-			RecvHB->FreeCopy();
-			std::wcout << L"Recv HeartBeat Failed \n";
-			std::wcout << L"Maybe Client disconnected \n";
-			return 1;
-		}
-		std::wcout << L"Recv HeartBeat Success\n";
-
-	}
-	return 0;
+static std::wstring ToWide(const char* s) {
+    if (!s) return L"";
+    int len = MultiByteToWideChar(CP_ACP, 0, s, -1, nullptr, 0);
+    if (len <= 0) return L"";
+    std::wstring out(len - 1, L'\0');
+    MultiByteToWideChar(CP_ACP, 0, s, -1, &out[0], len);
+    return out;
 }
 
-bool Entry() {
-	// 主线程
-	myServer = new MySocket;
-	hMutex = CreateMutex(NULL, NULL, NULL);
-	// 初始化
-	if (!myServer->SocketInit(hMutex)) {
-		std::wcout << L"SocketInit Error\n";
-		return false;
-	}
-reConnect:
-	std::wcout << L"Wait for client connect\n";
-	// 开始监听
-	if (!myServer->Listen(PORT)) {
-		std::wcout << L"Listen Error\n";
-		return false;
-	}
-	// 接收连接
-	if (!myServer->Accept()) {
-		std::wcout << L"Accept Error\n";
-		return false;
-	}
-	// 接收客户端发送来的PC信息
-	if (!myServer->RecvMsg()) {
-		std::wcout << L"Recv PC Msg error\n";
-		return false;
-	}
-	// 创建接收心跳包的线程
-	//HeartBeat = CreateThread(
-	//	NULL, 0, (LPTHREAD_START_ROUTINE)RecvHeartBeat, (LPVOID)myServer, 0, NULL
-	//);
+static std::wstring ReadLine(const wchar_t* prompt) {
+    std::wstring line;
+    while (true) {
+        std::wcout << prompt;
+        if (!std::getline(std::wcin, line)) { std::wcin.clear(); continue; }
+        auto s = line.find_first_not_of(L" \t");
+        if (s == std::wstring::npos) continue;
+        auto e = line.find_last_not_of(L" \t");
+        line = line.substr(s, e - s + 1);
+        if (!line.empty()) return line;
+    }
+}
 
-	//if (HeartBeat == NULL) {
-	//	std::wcout << L"Create Thread Error :" << GetLastError() << "\n";
-	//	return false;
-	//}
+static const int BACK = KILL + 1;  // server-only, not sent to client
 
-	// 输入并发送指令
-	UINT32 command = 0;
-	wchar_t* Instruction = new wchar_t[CMDSIZE];
-	char* recvbuf = new char[CMDSIZE];
-	wchar_t* Res = new wchar_t[CMDSIZE];
-	char* FileBuf = NULL;
-	std::wcout << L"Please input the correct command:\n";
-	std::wcout << L"Input 0 to get the help\n";
-	while (true) {
+static int ReadCommand() {
+    while (true) {
+        std::wcout << L"\n[*] Enter command (0=Help): ";
+        std::wstring line;
+        if (!std::getline(std::wcin, line)) { std::wcin.clear(); continue; }
+        try { int c = std::stoi(line); if (c >= HELP && c <= BACK) return c; }
+        catch (...) {}
+        std::wcout << L"[!] Invalid. Enter 0 for help.\n";
+    }
+}
 
-		while (true) {
-			std::cin >> command;
+static void PrintHelp() {
+    std::wcout <<
+        L"\n  ===== Remote Control =====\n"
+        L"  0 - Help\n"
+        L"  1 - Execute CMD (e.g. cmd.exe /c dir C:\\)\n"
+        L"  2 - Upload file to client\n"
+        L"  3 - Download file from client\n"
+        L"  4 - Screenshot\n"
+        L"  5 - Disconnect (client goes dormant)\n"
+        L"  6 - Kill (terminate + delete files)\n"
+        L"  7 - Back to main menu\n"
+        L"  ==========================\n\n";
+}
 
-			// 检查输入是否有效
-			if (command != HELP			&&
-				command != CMD			&&
-				command != UPLOAD		&&
-				command != DOWNLOAD		&&
-				command != SCREENSHOT	&&
-				command != SUICIDE) {
-				std::cout << L"Incorrect command, please input correct command！" << std::endl;
+// Show client error: receive and display the error string from client
+static void ShowClientError(MySocket* s) {
+    wchar_t* errMsg = nullptr;
+    s->RecvStatus(&errMsg);
+    if (errMsg) {
+        std::wcout << L"[!] Client: " << errMsg << L"\n";
+        delete[] errMsg;
+    }
+    else {
+        std::wcout << L"[!] Client reported error (no details).\n";
+    }
+}
 
-				// 清除错误状态和缓冲区
-				rewind(stdin);
-				std::cin.clear();
-			}
-			else {
-				break;
-			}
-		}
-		if (!myServer->SendCommand(command)) {
-			std::wcout << L"Send Command Error: " << WSAGetLastError() << "\n";
-			return false;
-		}
-		rewind(stdin);
-		switch (command) {
-		case HELP: {
-			std::wcout << L"0 -> Help\n";
-			std::wcout << L"1 -> Execute the cmd instruction(such as cmd.exe /c cd../ && dir)\n";
-			std::wcout << L"2 -> Upload file to client\n";
-			std::wcout << L"3 -> Download file from client\n";
-			std::wcout << L"4 -> Get the screenshot of client\n";
-			std::wcout << L"5 -> Disconnect with client\n";
-			break;
-		}
-		case CMD: {
-			std::wcout << L"Please input correct cmd instruction:\n";
-			// 初始化
-			ZeroMemory(Instruction, CMDSIZE * sizeof(wchar_t));
-			// 读取cmd指令
-			std::wcin.getline(Instruction, CMDSIZE);
-			rewind(stdin);
-			std::wcout << L"Input cmd command end\n";
-			// 发送
-			if (!myServer->SendCmd(Instruction, recvbuf)) {
-				std::wcout << L"Send cmd command error: " << WSAGetLastError() << "\n";
-				return false;
-			}
-			// 接收
-			if (!myServer->RecvCmd(Res, recvbuf)) {
-				std::wcout << L"Recv cmd command error" << WSAGetLastError() << "\n";
-				return false;
-			} {
-				// 输出发送来的执行结果
-				// 获取原始控制台输出编码
-				UINT originalOutputCP = GetConsoleOutputCP();
-				// 设置控制台输出编码为UTF-16
-				SetConsoleOutputCP(CP_UTF8);
-				int res = 0;
-				// 将 stdout 设置为宽字符流
-				res = _setmode(_fileno(stdout), _O_U16TEXT);
-			
-				std::wcout << Res << "\n";
-				// 恢复控制台输出编码为默认编码
-				SetConsoleOutputCP(originalOutputCP);
-				// 将 stdout 重置为默认模式
-				res = _setmode(_fileno(stdout), _O_TEXT);
-				//std::wcout << std::noskipws << Res;
-				std::wcout << L"\nRecv result end\n";
-			}
-			break;
-		}
-		case UPLOAD: {
-			// 文件路径
-			wchar_t* path = new wchar_t[FILE_PATH_LEN];
-			// 文件长度
-			UINT32 len = 0;
-			ZeroMemory(path, FILE_PATH_LEN * sizeof(wchar_t));
+static void PrintClients() {
+    EnterCriticalSection(&g_clientsCS);
+    std::wcout << L"\n==== Clients ====\n";
+    if (g_clients.empty()) {
+        std::wcout << L"(none)\n";
+    }
+    else {
+        for (auto* c : g_clients) {
+            std::wcout << L"[" << c->id << L"] "
+                << ToWide(c->msg.PCName) << L" | "
+                << ToWide(c->msg.UserName) << L" | "
+                << ToWide(c->msg.IP) << L" | "
+                << (c->alive ? L"online" : L"dormant") << L"\n";
+        }
+    }
+    std::wcout << L"=================\n";
+    LeaveCriticalSection(&g_clientsCS);
+}
 
-			// 先获取需要上传到client的本地文件路径
-			std::wcout << L"Please enter the server file path\n";
-			rewind(stdin);
-			// D:\vsfiles\MySocket\Server\TESTFILE.txt
-			std::wcin.getline(path, FILE_PATH_LEN);
-			rewind(stdin);
+static ClientInfo* FindClientById(int id) {
+    ClientInfo* found = nullptr;
+    EnterCriticalSection(&g_clientsCS);
+    for (auto* c : g_clients) {
+        if (c->id == id) { found = c; break; }
+    }
+    LeaveCriticalSection(&g_clientsCS);
+    return found;
+}
 
-			// 输入的文件路径过长
-			if (wcslen(path) > FILE_PATH_LEN) {
-				std::wcout << L"File path too long\n";
-				break;
-			}
+static DWORD WINAPI HeartBeatThread(LPVOID p) {
+    ClientInfo* info = (ClientInfo*)p;
+    while (info->alive) {
+        if (!info->socket->RecvHeartBeat()) {
+            info->alive = false;
+            std::wcout << L"[!] Client disconnected: id=" << info->id << L" "
+                << ToWide(info->msg.PCName) << L"\n";
+            info->socket->CloseClient();
+            return 1;
+        }
+        Sleep(HEARTBEAT_TIME);
+    }
+    return 0;
+}
 
-			if (!myServer->ReadFromFile(path, &len, &FileBuf)) {
-				std::wcout << L"ReadFromFile Error \n";
-				return false;
-			}
+static DWORD WINAPI AcceptThread(LPVOID) {
+    while (g_running) {
+        SOCKET clientSock = INVALID_SOCKET;
+        sockaddr_in ra = {};
+        if (!svr->Accept(&clientSock, &ra)) {
+            Sleep(200);
+            continue;
+        }
 
-			// 上传的文件路径
-			ZeroMemory(path, FILE_PATH_LEN * sizeof(wchar_t));
-			std::wcout << L"Please enter the client file path\n";
-			rewind(stdin);
-			// D:\test.txt
-			std::wcin.getline(path, FILE_PATH_LEN);
-			rewind(stdin);
+        MySocket* client = new MySocket;
+        client->InitFromClientSocket(critSec, clientSock);
 
-			// 输入的文件路径过长
-			if (wcslen(path) > FILE_PATH_LEN) {
-				std::wcout << L"File path too long\n";
-				break;
-			}
-			// 发送目标文件的路径
-			if (!myServer->SendCmd(path, recvbuf)) {
-				std::wcout << L"Send file path error" << WSAGetLastError() << "\n";
-				return false;
-			}
+        PCMsg msg = {};
+        if (!client->RecvMsg(&msg)) {
+            client->CloseClient();
+            delete client;
+            continue;
+        }
 
-			// 再发送文件
-			if (!myServer->SendFile(FileBuf, len)) {
-				std::wcout << L"Send File Error \n";
-				return false;
-			}
+        ClientInfo* info = new ClientInfo;
+        info->id = (int)InterlockedIncrement(&g_nextClientId);
+        info->socket = client;
+        info->msg = msg;
+        info->alive = true;
+        info->hHeartBeat = CreateThread(NULL, 0, HeartBeatThread, info, 0, NULL);
 
-			delete[] path;
-			delete[] FileBuf;
+        EnterCriticalSection(&g_clientsCS);
+        g_clients.push_back(info);
+        LeaveCriticalSection(&g_clientsCS);
 
-			break;
-		}
-		case DOWNLOAD: {
-			// 先输入要下载的文件在客户端中的完整路径
-			wchar_t* path = new wchar_t[FILE_PATH_LEN];
-			ZeroMemory(path, FILE_PATH_LEN * sizeof(wchar_t));
+        std::wcout << L"[+] Client connected: id=" << info->id << L" "
+            << ToWide(info->msg.PCName) << L" "
+            << ToWide(info->msg.UserName) << L" "
+            << ToWide(info->msg.IP) << L"\n";
+    }
+    return 0;
+}
 
-			std::wcout << L"Please enter the client file path\n";
-			rewind(stdin);
-			std::wcin.getline(path, FILE_PATH_LEN);
-			rewind(stdin);
-			// D:\test.txt
-			//std::wcout << "Path is " << path << "\n";
+static void ControlClient(ClientInfo* info) {
+    if (!info || !info->alive) {
+        std::wcout << L"[!] Client not available.\n";
+        return;
+    }
 
-			// 将文件路径发送给客户端
-			if (!myServer->SendCmd(path, recvbuf)) {
-				std::wcout << L"Send file path error" << WSAGetLastError() << "\n";
-				return false;
-			}
+    PrintHelp();
+    bool alive = true;
+    while (alive && info->alive) {
+        int cmd = ReadCommand();
 
-			// 再new文件的空间
-			FileBuf = new char[FILEBUFFERLEN * sizeof(char)];
-			ZeroMemory(FileBuf, FILEBUFFERLEN * sizeof(char));
+        // BACK is server-only, don't send to client
+        if (cmd == BACK) break;
 
-			// 先接收客户端发来的标志， 如果是1表明文件路径输入错误， 2表示文件读入失败，0表示文件正常读入
-			UINT32 flag = -1;
-			if (!myServer->RecvIns(&flag)) {
-				std::wcout << L"Recv Ins Error %d\n" << WSAGetLastError() << "\n";
-				return false;
-			}
-			// 成功将客户端文件读入就接收
-			if (flag == SUCCESS) {
-				// 接收客户端发送来的文件
-				if (!myServer->RecvFile(FileBuf, FILEBUFFERLEN)) {
-					std::wcout << L"Recv File error %d\n" << WSAGetLastError() << "\n";
-					return false;
-				}
-				// 写入server路径
-				wchar_t WritePath[] = L"Client file.txt";
-				if (!myServer->WriteToFile(FileBuf, WritePath)) {
-					std::wcout << L"write to file error %d\n" << GetLastError() << "\n";
-					return false;
-				}
-			}
-			// 没有这样的文件
-			else if (flag == NOSUCHFILE) {
-				std::wcout << L"Open File Error, Maybe there not have this file, please input the correct client file path\n";
-				break;
-			}
-			// 读取失败
-			else if (flag == READERROR) {
-				std::wcout << L"Read File To buf error, maybe this file size is too large\n";
-				break;
-			}
-			std::wcout << L"Recv Client File Success\n";
-			delete[] path;
-			break;
-		}
-		case SCREENSHOT: {
-			break;
-		}
-		case SUICIDE: {
-			wchar_t* Suicide = (wchar_t*)L"SUICIDE";
-			if (!myServer->Send(Suicide)) {
-				// 断开与客户端的连接,重新进入监听状态
-				//Sleep(HEARTBEAT_TIME);
-				Sleep(HEARTBEAT_TIME);
-				myServer->Free();
-				goto reConnect;
-			}
-			break;
-		}
+        if (!info->socket->SendUint32((UINT32)cmd)) {
+            std::wcout << L"[!] Send failed\n";
+            break;
+        }
 
-		default:
-			std::wcout << L"Incorrect command\n";
-			break;
-		}
-	}
-	delete[] Res;
-	delete[] recvbuf;
-	delete[] Instruction;
-	//delete[] FileBuf;
-	system("pause");
+        switch (cmd) {
+        case HELP:
+            PrintHelp();
+            break;
 
-	delete myServer;
+        case CMD: {
+            std::wstring inst = ReadLine(L"[CMD] > ");
+            if (!info->socket->SendString(inst.c_str())) { alive = false; break; }
+
+            // Client sends status + result
+            wchar_t* errMsg = nullptr;
+            if (!info->socket->RecvStatus(&errMsg)) {
+                if (errMsg) { std::wcout << L"[!] Client: " << errMsg << L"\n"; delete[] errMsg; }
+                else { std::wcout << L"[!] Network error receiving CMD result.\n"; alive = false; }
+                break;
+            }
+            // Success: receive result string
+            wchar_t* result = nullptr;
+            if (!info->socket->RecvString(&result)) { alive = false; break; }
+
+            UINT origCP = GetConsoleOutputCP();
+            SetConsoleOutputCP(CP_UTF8);
+            int prevMode = _setmode(_fileno(stdout), _O_U16TEXT);
+            std::wcout << L"\n" << result << L"\n";
+            _setmode(_fileno(stdout), prevMode);
+            SetConsoleOutputCP(origCP);
+
+            delete[] result;
+            break;
+        }
+
+        case UPLOAD: {
+            std::wstring localPath = ReadLine(L"[UPLOAD] Local file path: ");
+            std::wstring remotePath = ReadLine(L"[UPLOAD] Client dest path: ");
+
+            if (!info->socket->SendString(remotePath.c_str())) { alive = false; break; }
+
+            // Read and send local file
+            wchar_t err[512] = {};
+            if (!info->socket->SendFileFromDisk(localPath.c_str(), err, 512)) {
+                std::wcout << L"[!] " << err << L"\n";
+                // We already sent the remote path but can't send file data,
+                // connection is now desynchronized.
+                alive = false; break;
+            }
+
+            // Client reports status + error string
+            wchar_t* errMsg = nullptr;
+            if (info->socket->RecvStatus(&errMsg)) {
+                std::wcout << L"[*] Upload successful!\n";
+            }
+            else {
+                if (errMsg) { std::wcout << L"[!] Client: " << errMsg << L"\n"; delete[] errMsg; }
+                else { alive = false; }
+            }
+            break;
+        }
+
+        case DOWNLOAD: {
+            std::wstring remotePath = ReadLine(L"[DOWNLOAD] Client file path: ");
+            if (!info->socket->SendString(remotePath.c_str())) { alive = false; break; }
+
+            // Client reports status
+            wchar_t* errMsg = nullptr;
+            if (!info->socket->RecvStatus(&errMsg)) {
+                if (errMsg) { std::wcout << L"[!] Client: " << errMsg << L"\n"; delete[] errMsg; }
+                else { std::wcout << L"[!] Network error.\n"; alive = false; }
+                break;
+            }
+
+            // Success: receive file
+            std::wstring savePath = ReadLine(L"[DOWNLOAD] Save as: ");
+            wchar_t err[512] = {};
+            if (!info->socket->RecvFileToDisk(savePath.c_str(), err, 512)) {
+                std::wcout << L"[!] " << err << L"\n";
+                alive = false; break;
+            }
+            std::wcout << L"[*] Downloaded to: " << savePath << L"\n";
+            break;
+        }
+
+        case SCREENSHOT: {
+            wchar_t* errMsg = nullptr;
+            if (!info->socket->RecvStatus(&errMsg)) {
+                if (errMsg) { std::wcout << L"[!] Client: " << errMsg << L"\n"; delete[] errMsg; }
+                else { std::wcout << L"[!] Network error.\n"; alive = false; }
+                break;
+            }
+            wchar_t err[512] = {};
+            if (!info->socket->RecvFileToDisk(L"screenshot.bmp", err, 512)) {
+                std::wcout << L"[!] " << err << L"\n"; alive = false; break;
+            }
+            std::wcout << L"[*] Screenshot saved to screenshot.bmp\n";
+            break;
+        }
+
+        case SUICIDE:
+            alive = false;
+            break;
+
+        case KILL:
+            std::wcout << L"[*] Kill signal sent. Client will self-destruct.\n";
+            alive = false;
+            info->alive = false;
+            info->socket->CloseClient();
+            break;
+        }
+    }
+
+    std::wcout << L"[*] Return to client list.\n";
+}
+
+#define WAKE_PORT 65534
+
+static bool WakeClient(ClientInfo* info) {
+    if (!info || info->alive) return false;
+
+    std::string ip(info->msg.IP);
+    std::wcout << L"[*] Waking client id=" << info->id << L" at " << ToWide(info->msg.IP) << L"...\n";
+
+    SOCKET wakeSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (wakeSock == INVALID_SOCKET) {
+        std::wcout << L"[!] socket() failed.\n";
+        return false;
+    }
+
+    sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(WAKE_PORT);
+    addr.sin_addr.S_un.S_addr = inet_addr(ip.c_str());
+
+    if (connect(wakeSock, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR) {
+        std::wcout << L"[!] Cannot reach client (connect failed). Is it dormant?\n";
+        closesocket(wakeSock);
+        return false;
+    }
+
+    UINT32 netMagic = htonl(PACKET_MAGIC);
+    int sent = send(wakeSock, (const char*)&netMagic, 4, 0);
+    closesocket(wakeSock);
+
+    if (sent != 4) {
+        std::wcout << L"[!] Failed to send wake signal.\n";
+        return false;
+    }
+
+    std::wcout << L"[*] Wake signal sent. Client will reconnect shortly.\n";
+    return true;
+}
+
+int main() {
+    svr = new MySocket;
+    InitializeCriticalSection(&critSec);
+    InitializeCriticalSection(&g_clientsCS);
+
+    if (!svr->SocketInit(critSec)) { std::wcout << L"[!] SocketInit failed\n"; return 0; }
+    if (!svr->Listen(PORT)) { std::wcout << L"[!] Listen failed\n"; return 0; }
+
+    HANDLE hAccept = CreateThread(NULL, 0, AcceptThread, NULL, 0, NULL);
+
+    while (true) {
+        PrintClients();
+        std::wstring menu = ReadLine(
+            L"\n[*] Menu: 1=Select client  2=Refresh  3=Wake dormant  4=Quit\n[Menu] > ");
+        if (menu == L"1") {
+            std::wstring idStr = ReadLine(L"[Select] Client id: ");
+            int id = 0;
+            try { id = std::stoi(idStr); }
+            catch (...) { std::wcout << L"[!] Invalid id.\n"; continue; }
+
+            ClientInfo* info = FindClientById(id);
+            if (!info) {
+                std::wcout << L"[!] Client not found.\n";
+                continue;
+            }
+            if (!info->alive) {
+                std::wcout << L"[!] Client is dormant. Use option 3 to wake it first.\n";
+                continue;
+            }
+            ControlClient(info);
+        }
+        else if (menu == L"2") {
+            continue;
+        }
+        else if (menu == L"3") {
+            std::wstring idStr = ReadLine(L"[Wake] Client id: ");
+            int id = 0;
+            try { id = std::stoi(idStr); }
+            catch (...) { std::wcout << L"[!] Invalid id.\n"; continue; }
+
+            ClientInfo* info = FindClientById(id);
+            if (!info) {
+                std::wcout << L"[!] Client not found.\n";
+                continue;
+            }
+            if (info->alive) {
+                std::wcout << L"[!] Client is already alive. Use option 1 to select it.\n";
+                continue;
+            }
+            WakeClient(info);
+        }
+        else if (menu == L"4") {
+            break;
+        }
+        else {
+            std::wcout << L"[!] Invalid menu option.\n";
+        }
+    }
+
+    g_running = false;
+    svr->Free();
+    if (hAccept) { WaitForSingleObject(hAccept, INFINITE); CloseHandle(hAccept); }
+
+    EnterCriticalSection(&g_clientsCS);
+    for (auto* c : g_clients) {
+        c->alive = false;
+        c->socket->CloseClient();
+        if (c->hHeartBeat) { WaitForSingleObject(c->hHeartBeat, INFINITE); CloseHandle(c->hHeartBeat); }
+        delete c->socket;
+        delete c;
+    }
+    g_clients.clear();
+    LeaveCriticalSection(&g_clientsCS);
+
+    DeleteCriticalSection(&g_clientsCS);
+    DeleteCriticalSection(&critSec);
+    delete svr;
+    return 0;
 }

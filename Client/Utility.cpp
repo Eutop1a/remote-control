@@ -2,79 +2,94 @@
 #include "Utility.h"
 #include <iostream>
 
- bool PipeCmd(wchar_t* pszCmd, wchar_t* recvbuf, bool wait) {
-	memset(recvbuf, 0, CMDSIZE);
-	HANDLE hReadPipe = NULL;
-	HANDLE hWritePipe = NULL;
-	SECURITY_ATTRIBUTES securityAttributes = { 0 };
-	BOOL bRet = FALSE;
-	// 设置安全属性
-	// 新进程将继承句柄
-	securityAttributes.bInheritHandle = TRUE;
-	securityAttributes.lpSecurityDescriptor = NULL;
-	securityAttributes.nLength = sizeof(securityAttributes);
+bool PipeCmd(wchar_t* pszCmd, wchar_t* recvbuf, bool wait) {
+    memset(recvbuf, 0, CMDSIZE * sizeof(wchar_t));
 
-	// 创建匿名管道
-	bRet = CreatePipe(&hReadPipe, &hWritePipe, &securityAttributes, 0);
-	if (bRet == FALSE) {
-		printf("Create pipe failed %d\n", GetLastError());
-		return false;
-	}
+    if (pszCmd == NULL || wcslen(pszCmd) == 0) {
+        wcscpy(recvbuf, L"[Error] Empty command.\r\n");
+        return false;
+    }
 
-	STARTUPINFOW si = { 0 };
-	PROCESS_INFORMATION pi = { 0 };
-	// 设置新进程参数
-	si.cb = sizeof(si);
-	si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
-	si.hStdError = hWritePipe;
-	si.hStdOutput = hWritePipe;
-	// 创建新进程执行命令，将执行结果写入匿名管道中
-	bRet = CreateProcessW(
-		NULL, pszCmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi
-	);
+    HANDLE hReadPipe = NULL;
+    HANDLE hWritePipe = NULL;
+    SECURITY_ATTRIBUTES sa = { 0 };
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    sa.lpSecurityDescriptor = NULL;
 
-	if (FALSE == bRet) {
-		return false;
-	}
+    if (!CreatePipe(&hReadPipe, &hWritePipe, &sa, 0)) {
+        wcscpy(recvbuf, L"[Error] CreatePipe failed.\r\n");
+        return false;
+    }
 
-	if (wait) {
-		// 等待命令执行结束
-		WaitForSingleObject(pi.hThread, INFINITE);
-		WaitForSingleObject(pi.hProcess, INFINITE);
-		// 从匿名管道中读取结果到输出缓冲区
-		DWORD size;
-		if (PeekNamedPipe(hReadPipe, NULL, NULL, NULL, &size, NULL)) {
-			if (size > 0) {
-				void* utf8buf = HeapAlloc(GetProcessHeap(), 0, (size_t)(CMDSIZE));
-				if (utf8buf == NULL) {
-					printf("HeapAlloc failed %d\n", GetLastError());
-					return false;
-				}
-				memset(utf8buf, 0, CMDSIZE);
-				if (ReadFile(hReadPipe, utf8buf, size, NULL, NULL) == FALSE) {
-					printf("ReadFile Error %d\n", GetLastError());
-					HeapFree(GetProcessHeap(), 0, (void*)(utf8buf));
-					return false;
-				}
-				int len = MultiByteToWideChar(CP_ACP, 0, (char*)utf8buf, -1, NULL, 0);
-				if (MultiByteToWideChar(CP_ACP, 0, (char*)utf8buf, -1, recvbuf, len) == 0) {
-					return false;
-				}
-				/*int wchars_num = MultiByteToWideChar(CP_UTF8, 0, utf8buf, -1, NULL, 0);
-				MultiByteToWideChar(CP_UTF8, 0, utf8buf, -1, recvbuf, wchars_num);*/
-				// 输出测试结果
+    STARTUPINFOW si = { 0 };
+    PROCESS_INFORMATION pi = { 0 };
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+    si.wShowWindow = SW_HIDE;
+    si.hStdError = hWritePipe;
+    si.hStdOutput = hWritePipe;
 
-				wprintf(L"%s", recvbuf);
-				HeapFree(GetProcessHeap(), 0, (void*)(utf8buf));
-			}
-		}
+    BOOL bRet = CreateProcessW(
+        NULL, pszCmd, NULL, NULL, TRUE,
+        CREATE_NO_WINDOW, NULL, NULL, &si, &pi
+    );
 
-	}
+    if (!bRet) {
+        DWORD err = GetLastError();
+        CloseHandle(hReadPipe);
+        CloseHandle(hWritePipe);
+        swprintf(recvbuf, CMDSIZE,
+            L"[Error] CreateProcess failed (error=%lu). Check command syntax.\r\n", err);
+        return false;
+    }
 
-	// 关闭句柄
-	CloseHandle(pi.hThread);
-	CloseHandle(pi.hProcess);
-	CloseHandle(hWritePipe);
-	CloseHandle(hReadPipe);
-	return true;
+    // Close write end so ReadFile will eventually return 0
+    CloseHandle(hWritePipe);
+    hWritePipe = NULL;
+
+    if (wait) {
+        // Wait with timeout (30 seconds)
+        DWORD waitResult = WaitForSingleObject(pi.hProcess, 30000);
+        if (waitResult == WAIT_TIMEOUT) {
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            CloseHandle(hReadPipe);
+            wcscpy(recvbuf, L"[Error] Command timed out (30s).\r\n");
+            return false;
+        }
+
+        // Read all output from pipe
+        char* utf8buf = new char[CMDSIZE];
+        memset(utf8buf, 0, CMDSIZE);
+        DWORD totalRead = 0;
+        DWORD bytesRead = 0;
+
+        while (totalRead < (DWORD)(CMDSIZE - 1)) {
+            BOOL readOk = ReadFile(hReadPipe, utf8buf + totalRead,
+                CMDSIZE - 1 - totalRead, &bytesRead, NULL);
+            if (!readOk || bytesRead == 0) break;
+            totalRead += bytesRead;
+        }
+        utf8buf[totalRead] = '\0';
+
+        if (totalRead > 0) {
+            int wlen = MultiByteToWideChar(CP_ACP, 0, utf8buf, totalRead, NULL, 0);
+            if (wlen > 0 && wlen < CMDSIZE) {
+                MultiByteToWideChar(CP_ACP, 0, utf8buf, totalRead, recvbuf, wlen);
+                recvbuf[wlen] = L'\0';
+            }
+        }
+        else {
+            wcscpy(recvbuf, L"(no output)\r\n");
+        }
+
+        delete[] utf8buf;
+    }
+
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(hReadPipe);
+    return true;
 }

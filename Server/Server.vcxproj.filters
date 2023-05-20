@@ -15,24 +15,15 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="Server.cpp">
+    <ClCompile Include="MyServer.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="entry.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="MyServer.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="MyServer.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="entry.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="Command.h">
       <Filter>头文件</Filter>
     </ClInclude>
   </ItemGroup>
