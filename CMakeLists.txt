@@ -53,3 +53,12 @@ add_executable(Server
 )
 target_include_directories(Server PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(Server PRIVATE ${COMMON_LIBS})
+
+# ============================================================
+#  Lab-safe Qt server console (optional)
+#  Requires Qt 6 (Widgets). Enable with -DBUILD_SERVER_UI=ON.
+# ============================================================
+option(BUILD_SERVER_UI "Build the lab-safe Qt server console" OFF)
+if(BUILD_SERVER_UI)
+    add_subdirectory(ServerUI)
+endif()

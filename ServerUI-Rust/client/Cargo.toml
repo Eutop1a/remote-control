@@ -1,0 +1,15 @@
+[package]
+name = "lab-client"
+version = "0.1.0"
+edition = "2021"
+description = "Lab-safe remote client (Rust rewrite of the C++ Client.dll)"
+
+[lib]
+name = "lab_client"
+crate-type = ["cdylib", "rlib"]
+
+# Deliberately dependency-free so it builds with a stock Rust installation.
+# All platform interaction is done through a thin, hand-written Win32 FFI layer
+# (see win32.rs) using only the system libraries kernel32/user32/gdi32/ws2_32.
+
+[dependencies]

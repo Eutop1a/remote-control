@@ -39,17 +39,34 @@ void MySocket::CloseClient() {
 }
 
 bool MySocket::Listen(u_short port) {
+    // Lab-safe default: never expose the listener to the network.
+    return Listen(port, "127.0.0.1");
+}
+
+bool MySocket::Listen(u_short port, const char* host) {
     if (sock == INVALID_SOCKET && !SocketInit(cs)) return false;
     int opt = 1;
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
     sockaddr_in addr = {};
-    addr.sin_family = AF_INET; addr.sin_port = htons(port); addr.sin_addr.S_un.S_addr = INADDR_ANY;
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.S_un.S_addr = inet_addr(host ? host : "127.0.0.1");
     if (bind(sock, (LPSOCKADDR)&addr, sizeof(addr)) == SOCKET_ERROR) return false;
     if (listen(sock, MaxCount) == SOCKET_ERROR) return false;
     return true;
 }
 
 bool MySocket::Accept(SOCKET* outClient, sockaddr_in* outAddr) {
+    if (sock == INVALID_SOCKET) return false;
+
+    // Non-blocking wait so the accept thread can observe a stop flag.
+    fd_set readSet;
+    FD_ZERO(&readSet);
+    FD_SET(sock, &readSet);
+    timeval tv = { 0, 200000 };  // 200 ms
+    int ready = select(0, &readSet, nullptr, nullptr, &tv);
+    if (ready <= 0 || !FD_ISSET(sock, &readSet)) return false;
+
     sockaddr_in ra; int n = sizeof(ra);
     SOCKET c = accept(sock, (sockaddr*)&ra, &n);
     if (c == SOCKET_ERROR || c == INVALID_SOCKET) return false;
@@ -67,7 +84,6 @@ bool MySocket::RecvMsg(PCMsg* outMsg) {
     LeaveCriticalSection(&cs);
     if (!ok) return false;
     if (outMsg) *outMsg = m;
-    printf("Client info: name=%s, user=%s, ip=%s\n", m.PCName, m.UserName, m.IP);
     return true;
 }
 

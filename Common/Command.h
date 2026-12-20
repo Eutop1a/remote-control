@@ -7,5 +7,5 @@ enum Command {
     DOWNLOAD,
     SCREENSHOT,
     SUICIDE,
-    KILL        // Terminate client process and delete all client files
+    KILL        // Lab-safe: terminate client process only; never delete files
 };

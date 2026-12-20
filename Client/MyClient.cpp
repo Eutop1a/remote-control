@@ -22,8 +22,13 @@ MySocket* MySocket::New() {
 void MySocket::FreeCopy() { sock = INVALID_SOCKET; }
 
 void MySocket::Free() {
-    DeleteCriticalSection(&cs);
-    if (sock != INVALID_SOCKET) { shutdown(sock, SD_BOTH); closesocket(sock); WSACleanup(); sock = INVALID_SOCKET; }
+    // cs is owned by DllMain; never delete it from an instance.
+    if (sock != INVALID_SOCKET) {
+        shutdown(sock, SD_BOTH);
+        closesocket(sock);
+        sock = INVALID_SOCKET;
+    }
+    WSACleanup();
 }
 
 bool MySocket::Connect(const char* host, u_short port) {

@@ -20,7 +20,8 @@ public:
     void FreeCopy();
     void Free();
 
-    bool Listen(u_short port);
+    bool Listen(u_short port);                       // loopback only (127.0.0.1)
+    bool Listen(u_short port, const char* host);     // explicit bind address
     bool Accept(SOCKET* outClient, sockaddr_in* outAddr = nullptr);
     void CloseClient();
 
