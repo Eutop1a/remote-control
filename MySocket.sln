@@ -5,7 +5,7 @@ VisualStudioVersion = 17.5.33627.172
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Loader", "MySocket\MySocket.vcxproj", "{08703131-F48B-458D-9C0C-3ECD885F0523}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Client", "Client\Client.vcxproj", "{E7DEE84F-2622-4E31-BB19-20BC23BB1373}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Client-Cpp", "Client-Cpp\Client.vcxproj", "{E7DEE84F-2622-4E31-BB19-20BC23BB1373}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Server", "Server\Server.vcxproj", "{FEB5A6AC-1B46-41A9-B3CC-42154CAB1A54}"
 EndProject

@@ -45,16 +45,15 @@
 
 ## 项目简介
 
-项目最初是一个 Windows 平台下的 C++ Socket 远程控制程序（VS2022 / `Client.dll` + `Loader.exe` + `Server.exe`）。在此基础上进行了三条技术路线的演进，用于对比不同语言与界面方案：
+项目最初是一个 Windows 平台下的 C++ Socket 远程控制程序（VS2022 / `Client.dll` + `Loader.exe` + `Server.exe`）。在此基础上演进出现代实现：Go 服务端控制台 + Rust 内存安全客户端。
 
 | 路线 | 技术栈 | 定位 |
 | --- | --- | --- |
 | **原始实现** | C++17 / WinSock2 | 原始 CLI 版本，功能基线 |
 | **Web 控制台（推荐）** | Go 标准库 + 原生前端 | 服务端控制台，浏览器访问，无需第三方依赖 |
 | **Rust 客户端（推荐）** | Rust 标准库 | 内存安全的 `cdylib` + `Loader.exe`，替代原 C++ 客户端 |
-| Qt 控制台（可选） | Qt 6 Widgets | 早期 GUI 尝试，需 Qt SDK，默认不构建 |
 
-三个实现遵循**同一套线协议**，可自由组合：Go 控制台可对接 Rust 客户端，也可对接原 C++ 客户端。
+两个主要实现遵循**同一套线协议**，可自由组合：Go 控制台可对接 Rust 客户端，也可对接原 C++ 客户端。
 
 ---
 
@@ -79,7 +78,7 @@ MySocket/
 ├── Common/                     # 共享协议定义（C++ 头文件）
 │   ├── Protocol.h              # 线协议原语：Uint32 / Packet / String / Status / PCMsg
 │   └── Command.h               # 命令码枚举
-├── Client/                     # 原始 C++ 客户端（DLL）
+├── Client-Cpp/                 # 原始 C++ 客户端（DLL）
 │   ├── dllmain.cpp             # 会话循环
 │   ├── MyClient.cpp/.h         # Socket 封装
 │   └── Utility.cpp             # 工具函数
@@ -87,14 +86,14 @@ MySocket/
 │   ├── entry.cpp               # 交互菜单
 │   └── MyServer.cpp/.h         # 监听 /  accept / 命令分发
 ├── MySocket/Client_Loader.cpp  # 原始 C++ Loader
-├── ServerUI-Go/                # ★ Go Web 控制台（推荐）
+├── ServerUI-Go/                # ★ Go Web 控制台（服务端，推荐）
 │   ├── main.go                 # 入口，默认 :8080
 │   ├── protocol.go             # 线协议 Go 实现（含流式文件传输）
 │   ├── server.go               # 客户端管理 / 心跳 / 命令分发
 │   ├── api.go                  # HTTP API + SSE
 │   ├── web/                    # 前端（index.html / style.css / app.js）
 │   └── go.mod
-├── ServerUI-Rust/              # ★ Rust 客户端（推荐）
+├── Client/                     # ★ Rust 客户端（推荐）
 │   ├── client/                 # cdylib：lab_client.dll
 │   │   └── src/
 │   │       ├── lib.rs          # DLL 导出入口
@@ -104,7 +103,6 @@ MySocket/
 │   │       ├── indicator.rs    # 端点可见提示窗
 │   │       └── win32.rs        # 最小 Win32 FFI 封装
 │   └── loader/                 # lab-loader.exe
-├── ServerUI/                   # Qt 6 控制台（可选，默认不构建）
 ├── CMakeLists.txt              # 根构建脚本
 └── README.md
 ```
@@ -142,7 +140,7 @@ MySocket/
 
 ## 通信协议
 
-协议在 `Common/Protocol.h`（C++）、`ServerUI-Go/protocol.go`、`ServerUI-Rust/client/src/protocol.rs` 三处各有一份实现，字节级兼容。
+协议在 `Common/Protocol.h`（C++）、`ServerUI-Go/protocol.go`、`Client/client/src/protocol.rs` 三处各有一份实现，字节级兼容。
 
 ### 基本原语
 
@@ -197,7 +195,7 @@ go run . -addr 127.0.0.1:8080
 ### 2. 编译并启动 Rust 客户端
 
 ```bash
-cd ServerUI-Rust
+cd Client
 cargo build --release
 cd target/release
 ./lab-loader.exe ./lab_client.dll 127.0.0.1 65533
@@ -232,7 +230,7 @@ cd target/release
 | GET | `/api/events` | SSE 事件流 |
 | GET | `/files/download/*`、`/files/screenshot/*` | 下载文件 / 截图 |
 
-### Rust 客户端（`ServerUI-Rust`）
+### Rust 客户端（`Client`）
 
 零第三方依赖，仅用标准库 + 最小 Win32 FFI。以 `cdylib` 形式导出：
 
@@ -263,7 +261,7 @@ Loader 通过 `LoadLibraryW` + `GetProcAddress` 加载并调用导出函数。**
 Rust 协议层包含 7 个单元测试：
 
 ```bash
-cd ServerUI-Rust
+cd Client
 cargo test -p lab-client
 ```
 
@@ -301,7 +299,6 @@ Rust 客户端重写针对原 C++ 实现的高风险点：
 | 原始 C++ | Visual Studio 2022（MSVC v143）、CMake 3.15+ |
 | Go 控制台 | Go 1.20+（仅标准库） |
 | Rust 客户端 | Rust 1.70+，Windows target（`x86_64-pc-windows-msvc`） |
-| Qt 控制台（可选） | Qt 6 Widgets，构建时加 `-DBUILD_SERVER_UI=ON` |
 
 C++ 部分构建：
 

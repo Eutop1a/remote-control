@@ -16,13 +16,13 @@ add_compile_definitions(
 set(COMMON_LIBS ws2_32 user32 gdi32 advapi32)
 
 # ============================================================
-#  Client.dll
+#  Client.dll (legacy C++ client)
 # ============================================================
 add_library(Client SHARED
-    Client/pch.cpp
-    Client/dllmain.cpp
-    Client/MyClient.cpp
-    Client/Utility.cpp
+    Client-Cpp/pch.cpp
+    Client-Cpp/dllmain.cpp
+    Client-Cpp/MyClient.cpp
+    Client-Cpp/Utility.cpp
 )
 target_include_directories(Client PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(Client PRIVATE ${COMMON_LIBS})
@@ -53,12 +53,3 @@ add_executable(Server
 )
 target_include_directories(Server PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(Server PRIVATE ${COMMON_LIBS})
-
-# ============================================================
-#  Lab-safe Qt server console (optional)
-#  Requires Qt 6 (Widgets). Enable with -DBUILD_SERVER_UI=ON.
-# ============================================================
-option(BUILD_SERVER_UI "Build the lab-safe Qt server console" OFF)
-if(BUILD_SERVER_UI)
-    add_subdirectory(ServerUI)
-endif()

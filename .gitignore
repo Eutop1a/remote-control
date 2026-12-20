@@ -367,9 +367,14 @@ FodyWeavers.xsd
 # ============================================================
 
 # Rust build output
-ServerUI-Rust/target/
+Client/target/
 
 # Go console runtime data (generated during local testing)
 ServerUI-Go/screenshots/
 ServerUI-Go/uploads/
 ServerUI-Go/*.log
+
+# C++ build output & Visual Studio per-user cache
+build/
+MySocket/x64/
+*.vcxproj.user
