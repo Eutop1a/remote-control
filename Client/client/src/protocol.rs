@@ -1,5 +1,5 @@
 //! Wire protocol — byte-for-byte compatible with `Common/Protocol.h` and
-//! `ServerUI-Go/protocol.go`.
+//! `Server/protocol.go`.
 //!
 //! Framing (all integers are big-endian / network byte order):
 //!   u32      ::= 4 bytes

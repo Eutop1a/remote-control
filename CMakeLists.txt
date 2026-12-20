@@ -48,8 +48,8 @@ add_custom_command(TARGET Loader POST_BUILD
 #  Server.exe
 # ============================================================
 add_executable(Server
-    Server/entry.cpp
-    Server/MyServer.cpp
+    Server-Cpp/entry.cpp
+    Server-Cpp/MyServer.cpp
 )
 target_include_directories(Server PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(Server PRIVATE ${COMMON_LIBS})
