@@ -1,6 +1,6 @@
 # Lab Remote Console
 
-> 一个面向**授权实验环境**的远程管理研究项目：自定义 TCP 线协议、Go 浏览器控制台、Rust 内存安全客户端，以及原版 C++ 实现。用于学习网络协议设计、跨平台 GUI 与系统级编程。
+> 一个面向**授权实验环境**的远程管理研究项目。仓库内同时保留 **C++17**、**Go**、**Rust** 三种语言的实现：**两套服务端、两套客户端、两套 Loader**，全部遵循同一套自定义 TCP 线协议，可交叉组合。用于学习网络协议设计、跨语言互操作、Web 控制台与系统级编程。
 
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square)](https://www.microsoft.com/windows)
 [![Go](https://img.shields.io/badge/Go-1.20%2B-00ADD8?style=flat-square&logo=go)](https://go.dev)
@@ -16,10 +16,12 @@
 
 设计上刻意保留了以下约束，请在使用中一并遵守：
 
-- **回环默认**：服务端与客户端默认只连接 `127.0.0.1`，不主动监听或连接公网地址；
+- **回环默认**：服务端与客户端默认只连接/监听 `127.0.0.1`，不主动暴露到公网地址；
 - **端点可见**：被控端会常驻显示一个"远程会话进行中"的提示窗，会话期间无法被远程单独关闭；
 - **不破坏数据**：终止会话只结束进程，**不删除任何文件**；
-- **无隐蔽机制**：不含自删除、假死唤醒、隐藏端口等规避检测的行为。
+- **无隐蔽机制**：不含自删除、隐藏端口、静默唤醒等规避检测的行为。
+
+> 说明：C++ 原版 CLI 仍保留一个**操作员手动触发**的显式"唤醒"选项（端口 `65534`），需人工在菜单中选择，不属于隐蔽机制；Go / Rust 链路完全不含该逻辑。另外，C++ CLI 菜单里 "Kill (terminate + delete files)" 是遗留文案，实际实现已改为**仅终止进程、不删文件**（见 `Common/Command.h` 与 `Client-Cpp/dllmain.cpp`）。
 
 作者不对任何未经授权的使用负责。使用者需自行确保符合所在地法律法规。
 
@@ -28,6 +30,7 @@
 ## 目录
 
 - [项目简介](#项目简介)
+- [组件、语言与对应关系](#组件语言与对应关系)
 - [功能特性](#功能特性)
 - [仓库结构](#仓库结构)
 - [系统架构](#系统架构)
@@ -45,15 +48,84 @@
 
 ## 项目简介
 
-项目最初是一个 Windows 平台下的 C++ Socket 远程控制程序（VS2022 / `Client.dll` + `Loader.exe` + `Server.exe`）。在此基础上演进出现代实现：Go 服务端控制台 + Rust 内存安全客户端。
+项目最初是一个 Windows 平台下的 **C++17 / WinSock2** 程序（VS2022，`Server.exe` + `Client.dll` + `Loader.exe`），服务端是命令行菜单，客户端以 DLL 形式由 Loader 加载。
 
-| 路线 | 技术栈 | 定位 |
+在此基础上演进出现代实现：**Go** 写的 Web 控制台服务端 + **Rust** 写的内存安全客户端。原版 C++ 代码完整保留作为对照基线，因此仓库里同时存在两套服务端、两套客户端、两套 Loader，以及三份等价的协议实现。
+
+**关键：所有组件共用同一套线协议，因此"哪个服务端配哪个客户端"不是固定绑定，而是可以自由组合的 2×2 矩阵**（详见下一章）。
+
+---
+
+## 组件、语言与对应关系
+
+这一章是理解整个仓库的核心。先看总表，再看链路与组合矩阵。
+
+### 1. 全部组件一览
+
+| 类别 | 目录 / 文件 | 语言 | 产物 | 入口 / 关键文件 | 作用 |
+| --- | --- | --- | --- | --- | --- |
+| **服务端 A** | `Server/` | **C++17** / WinSock2 | `Server.exe` | `entry.cpp`、`MyServer.cpp` | 原始 CLI 菜单式服务端，监听 `127.0.0.1:65533` |
+| **服务端 B** | `ServerUI-Go/` | **Go**（仅标准库）<br>前端 HTML/CSS/JS | 单个可执行文件（`go:embed` 内嵌前端） | `main.go`、`server.go`、`api.go`、`web/` | Web 控制台：HTTP `:8080` + TCP 后端 `:65533` |
+| **客户端 A** | `Client-Cpp/` | **C++17** / WinSock2 | `Client.dll` | `dllmain.cpp`、`MyClient.cpp`、`Utility.cpp` | 原始客户端 DLL，`DllMain` 内启动会话线程 |
+| **客户端 B** | `Client/`（Cargo workspace） | **Rust**（std + 手写 Win32 FFI，零依赖） | `lab_client.dll`（`cdylib`）、`lab-loader.exe` | `client/src/lib.rs`、`loader/src/main.rs` | 内存安全重写版客户端 |
+| **Loader A** | `MySocket/Client_Loader.cpp` | **C++17** | `Loader.exe` | 单文件 | `LoadLibraryA("Client.dll")`，依赖 `DllMain` 副作用启动会话 |
+| **Loader B** | `Client/loader/` | **Rust** | `lab-loader.exe` | `src/main.rs` | `LoadLibraryW` + `GetProcAddress` 显式调用导出函数 |
+| 协议 / 共享 | `Common/` | **C++ 头文件**（无产物） | — | `Protocol.h`、`Command.h` | 仅 C++ 两端共用 |
+| 协议 / 共享 | `ServerUI-Go/protocol.go` | **Go** | — | — | Go 版线协议实现 |
+| 协议 / 共享 | `Client/client/src/protocol.rs` | **Rust** | — | — | Rust 版线协议实现 |
+| 构建 | `CMakeLists.txt`、`MySocket.sln` | CMake / VS 工程 | — | — | 只构建 C++ 部分 |
+
+> **命名消歧（容易混淆的四个名字）**
+> - `ServerUI-Go`：名字里的 `Server` 指它**自己承担 TCP 服务端监听**，`UI` 指浏览器 Web 控制台，二者合一，用 Go 写。它**不是** `Server/`（C++）的图形界面，而是一个用来**替代** C++ CLI 服务端的独立实现。
+> - `Client`：仓库里唯一的 **Rust** 客户端目录，内含 `client/`（cdylib）与 `loader/`（exe）两个 crate。
+> - `Client-Cpp`：原 **C++** 客户端，为给 Rust 版让出 `Client` 这个名字而加后缀。
+> - `MySocket/`：VS 工程遗留目录名，只放 `Client_Loader.cpp`（C++ Loader 源码）与 `.vcxproj` 工程文件，**不代表另一套实现**；它与仓库根目录同名，纯属历史原因。
+
+### 2. 两条完整链路
+
+**链路 A — 原版全 C++**（`Server/` + `Client-Cpp/` + `MySocket/Client_Loader.cpp`）
+
+```
+[管理端] Server.exe            [C++17]  CLI 菜单
+              │  TCP 127.0.0.1:65533
+              ▼
+[被控端] Loader.exe            [C++17]  LoadLibraryA("Client.dll")
+              └─▶ Client.dll  [C++17]  DllMain 启动会话线程 + 可见提示窗
+```
+
+**链路 B — 现代组合（推荐）**（`ServerUI-Go/` + `Client/`）
+
+```
+[管理端] 浏览器                 [HTML/CSS/JS]
+              │  HTTP / SSE :8080
+              ▼
+         ServerUI-Go           [Go]     Web 控制台 + TCP 后端
+              │  TCP 127.0.0.1:65533
+              ▼
+[被控端] lab-loader.exe        [Rust]   LoadLibraryW + GetProcAddress
+              └─▶ lab_client.dll [Rust] 显式导出函数启动会话 + 可见提示窗
+```
+
+### 3. 交叉组合矩阵（服务端 × 客户端）
+
+由于三份协议实现**字节级兼容**（大端 `u32`、长度前缀 `Packet`、UTF-8 `String`、150 字节 `PCMsg`），任意服务端都能对接任意客户端：
+
+| 服务端 ＼ 客户端 | `Client-Cpp/`（**C++** `Client.dll`） | `Client/`（**Rust** `lab_client.dll`） |
 | --- | --- | --- |
-| **原始实现** | C++17 / WinSock2 | 原始 CLI 版本，功能基线 |
-| **Web 控制台（推荐）** | Go 标准库 + 原生前端 | 服务端控制台，浏览器访问，无需第三方依赖 |
-| **Rust 客户端（推荐）** | Rust 标准库 | 内存安全的 `cdylib` + `Loader.exe`，替代原 C++ 客户端 |
+| `Server/`（**C++** CLI `Server.exe`） | ✅ 链路 A：原版全 C++ | ✅ C++ 服务端 + Rust 客户端 |
+| `ServerUI-Go/`（**Go** Web 控制台） | ✅ Go 控制台 + C++ 客户端 | ✅ 链路 B：推荐组合 |
 
-两个主要实现遵循**同一套线协议**，可自由组合：Go 控制台可对接 Rust 客户端，也可对接原 C++ 客户端。
+唯一例外：C++ CLI 的"唤醒休眠客户端"选项（`WAKE_PORT 65534`）依赖 C++ 客户端的休眠行为；Rust 客户端不实现休眠，因此该菜单项只对 `Client-Cpp/` 有意义。
+
+### 4. 协议实现的语言分布
+
+| 实现 | 语言 | 被谁使用 |
+| --- | --- | --- |
+| `Common/Protocol.h` + `Common/Command.h` | C++ 头文件 | `Server/MyServer.h`、`Client-Cpp/MyClient.h` |
+| `ServerUI-Go/protocol.go` | Go | `ServerUI-Go/server.go`、`api.go` |
+| `Client/client/src/protocol.rs` | Rust | `Client/client/src/session.rs`、`commands.rs` |
+
+`Common/` **不被 Go / Rust 使用**——两端各自内建等价实现（含命令码常量），因此 Go 与 Rust 工程可以完全脱离 C++ 头文件独立构建。
 
 ---
 
@@ -67,7 +139,7 @@
 - **审计日志**：所有操作写入日志，Web 界面通过 SSE 实时推送事件
 - **安全约束**：回环绑定默认、端点可见提示、危险操作确认、无文件删除
 
-界面采用 RustDesk 风格的深色主题：左侧图标导航、状态徽章、统计卡片、设备卡片列表。
+上述特性主要由 **Go 控制台 + Rust 客户端**（链路 B）提供；C++ 链路（链路 A）提供等价的基础命令集，但没有 Web 界面、SSE 事件与流式大文件传输。Go 控制台界面采用 RustDesk 风格的深色主题：左侧图标导航、状态徽章、统计卡片、设备卡片列表。
 
 ---
 
@@ -75,35 +147,54 @@
 
 ```
 MySocket/
-├── Common/                     # 共享协议定义（C++ 头文件）
-│   ├── Protocol.h              # 线协议原语：Uint32 / Packet / String / Status / PCMsg
-│   └── Command.h               # 命令码枚举
-├── Client-Cpp/                 # 原始 C++ 客户端（DLL）
-│   ├── dllmain.cpp             # 会话循环
-│   ├── MyClient.cpp/.h         # Socket 封装
-│   └── Utility.cpp             # 工具函数
-├── Server/                     # 原始 C++ 服务端（CLI）
-│   ├── entry.cpp               # 交互菜单
-│   └── MyServer.cpp/.h         # 监听 /  accept / 命令分发
-├── MySocket/Client_Loader.cpp  # 原始 C++ Loader
-├── ServerUI-Go/                # ★ Go Web 控制台（服务端，推荐）
-│   ├── main.go                 # 入口，默认 :8080
-│   ├── protocol.go             # 线协议 Go 实现（含流式文件传输）
-│   ├── server.go               # 客户端管理 / 心跳 / 命令分发
-│   ├── api.go                  # HTTP API + SSE
-│   ├── web/                    # 前端（index.html / style.css / app.js）
+│
+├── ── 共享协议 ────────────────────────────────────────────────
+├── Common/                      [C++ headers] 仅 C++ 两端使用
+│   ├── Protocol.h               线协议原语：Uint32 / Packet / String / Status / PCMsg
+│   └── Command.h                命令码枚举 (HELP..KILL)
+│
+├── ── 链路 A：原版全 C++ ──────────────────────────────────────
+├── Server/                      [C++17] 服务端，CLI 菜单
+│   ├── entry.cpp                入口 / 交互菜单 / 客户端管理 / 唤醒
+│   └── MyServer.cpp/.h          监听 / accept / 命令分发 / 协议委托
+├── Client-Cpp/                  [C++17] 客户端 → Client.dll
+│   ├── dllmain.cpp              DllMain 启动会话线程 / 心跳 / 提示窗
+│   ├── MyClient.cpp/.h          Socket 封装
+│   ├── Utility.cpp/.h           工具函数
+│   ├── ReadWriteFile.cpp/.h     文件读写
+│   └── Client.vcxproj           VS 工程
+├── MySocket/                    [C++17] 原始 Loader（VS 工程遗留目录名）
+│   ├── Client_Loader.cpp        LoadLibraryA("Client.dll") + pause
+│   └── MySocket.vcxproj
+├── CMakeLists.txt               [CMake] 只构建上述 C++ 部分
+├── MySocket.sln                 [VS] 解决方案
+│
+├── ── 链路 B：Go 服务端 + Rust 客户端 ────────────────────────
+├── ServerUI-Go/                 [Go] 服务端 + Web 控制台（推荐）
+│   ├── main.go                  入口，默认 127.0.0.1:8080
+│   ├── protocol.go              线协议 Go 实现（含流式文件传输）
+│   ├── server.go                客户端管理 / 心跳 / 命令分发
+│   ├── api.go                   HTTP API + SSE
+│   ├── web/                     [HTML/CSS/JS] 前端，go:embed 内嵌
+│   │   ├── index.html
+│   │   ├── style.css
+│   │   └── app.js
 │   └── go.mod
-├── Client/                     # ★ Rust 客户端（推荐）
-│   ├── client/                 # cdylib：lab_client.dll
+├── Client/                      [Rust] 客户端 workspace（推荐）
+│   ├── Cargo.toml               workspace: members = ["client","loader"]
+│   ├── client/                  crate → lab_client.dll (cdylib)
+│   │   ├── Cargo.toml           name = "lab-client"
 │   │   └── src/
-│   │       ├── lib.rs          # DLL 导出入口
-│   │       ├── protocol.rs     # 线协议 Rust 实现
-│   │       ├── session.rs      # 会话循环 / 心跳 / 命令分发
-│   │       ├── commands.rs     # CMD / 文件 / 截图
-│   │       ├── indicator.rs    # 端点可见提示窗
-│   │       └── win32.rs        # 最小 Win32 FFI 封装
-│   └── loader/                 # lab-loader.exe
-├── CMakeLists.txt              # 根构建脚本
+│   │       ├── lib.rs           DLL 导出入口
+│   │       ├── protocol.rs      线协议 Rust 实现
+│   │       ├── session.rs       会话循环 / 心跳 / 命令分发
+│   │       ├── commands.rs      CMD / 文件 / 截图
+│   │       ├── indicator.rs     端点可见提示窗
+│   │       └── win32.rs         最小 Win32 FFI 封装
+│   └── loader/                  crate → lab-loader.exe
+│       ├── Cargo.toml           name = "lab-loader"
+│       └── src/main.rs
+│
 └── README.md
 ```
 
@@ -112,35 +203,50 @@ MySocket/
 ## 系统架构
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│                     管理端 (Operator)                        │
+┌────────────────────────────────────────────────────────────────┐
+│                      管理端 (Operator)                        │
+│                                                                │
+│   浏览器 [HTML/CSS/JS] ──HTTP/SSE :8080──┐                    │
+│                                          ▼                    │
+│   ┌────────────────────────────────────────────────────────┐  │
+│   │  两种服务端（二选一，都监听 127.0.0.1:65533）          │  │
+│   │  A) Server.exe     [C++17]  CLI 菜单                  │  │
+│   │  B) ServerUI-Go    [Go]     Web 控制台 + TCP 后端     │  │
+│   └───────────────────────────┬────────────────────────────┘  │
+└───────────────────────────────┼────────────────────────────────┘
+                                │  Lab Protocol（自定义 TCP）
+                                │  三份实现：C++ / Go / Rust，字节级兼容
+                                ▼
+┌────────────────────────────────────────────────────────────────┐
+│                      被控端 (Endpoint)                        │
 │  ┌────────────────────────────────────────────────────────┐  │
-│  │  浏览器  ──HTTP/SSE──▶  Go Console (:8080)             │  │
-│  │                          │  TCP :65533                 │  │
-│  └──────────────────────────┼─────────────────────────────┘  │
-└─────────────────────────────┼────────────────────────────────┘
-                              │  Lab Protocol (自定义 TCP)
-                              ▼
-┌──────────────────────────────────────────────────────────────┐
-│                     被控端 (Endpoint)                        │
-│  ┌────────────────────────────────────────────────────────┐  │
-│  │  lab-loader.exe ──LoadLibraryW──▶ lab_client.dll       │  │
+│  │  两种客户端（二选一）                                  │  │
+│  │  A) Loader.exe       [C++]  → Client.dll      [C++]    │  │
+│  │  B) lab-loader.exe   [Rust] → lab_client.dll [Rust]   │  │
 │  │                                    │                   │  │
 │  │                          ┌─────────▼─────────┐         │  │
-│  │                          │  会话循环 + 心跳   │         │  │
-│  │                          │  可见提示窗常驻    │         │  │
+│  │                          │ 会话循环 + 心跳    │         │  │
+│  │                          │ 可见提示窗常驻     │         │  │
 │  │                          └───────────────────┘         │  │
 │  └────────────────────────────────────────────────────────┘  │
-└──────────────────────────────────────────────────────────────┘
+└────────────────────────────────────────────────────────────────┘
 ```
 
-**数据流**：浏览器通过 HTTP 调用 Go 控制台 API → Go 控制台通过 TCP 下发命令 → 客户端执行并回传状态与数据 → Go 控制台经 SSE 推送事件更新界面。
+**数据流（链路 B）**：浏览器通过 HTTP 调用 Go 控制台 API → Go 控制台通过 TCP 下发命令 → Rust 客户端执行并回传状态与数据 → Go 控制台经 SSE 推送事件更新界面。链路 A 则把这条链换成 C++ CLI 菜单 + C++ 客户端 DLL，中间的 TCP 协议不变。
 
 ---
 
 ## 通信协议
 
-协议在 `Common/Protocol.h`（C++）、`ServerUI-Go/protocol.go`、`Client/client/src/protocol.rs` 三处各有一份实现，字节级兼容。
+协议有**三份等价实现**，分别用三种语言写成，字节级兼容：
+
+| 语言 | 文件 | 使用者 |
+| --- | --- | --- |
+| C++ | `Common/Protocol.h` | `Server/`、`Client-Cpp/` |
+| Go | `ServerUI-Go/protocol.go` | `ServerUI-Go/` |
+| Rust | `Client/client/src/protocol.rs` | `Client/` |
+
+三者的 `String` 均为 **UTF-8**：C++ 侧用 `WideCharToMultiByte(CP_UTF8)` / `MultiByteToWideChar(CP_UTF8)` 在 `wchar_t*` 与 UTF-8 之间转换，并排除尾随 NUL；Go 用原生 `string`，Rust 用 `String::from_utf8`。命令码在 `Common/Command.h` 定义，Go / Rust 侧各自内建等价常量。
 
 ### 基本原语
 
@@ -175,24 +281,26 @@ MySocket/
 
 ### 心跳
 
-客户端每 **30 秒**发送一次心跳；命令执行期间心跳被抑制，避免与命令响应争抢写句柄造成帧错乱。服务端以 30 秒周期检测在线状态。
+客户端每 **30 秒**发送一次心跳；命令执行期间心跳被抑制，避免与命令响应争抢写句柄造成帧错乱。服务端以 30 秒周期检测在线状态。三份实现各自的常量：C++ `HEARTBEAT_TIME 30000`、Go `time.NewTicker(30 * time.Second)`、Rust `HEARTBEAT_MS: u64 = 30_000`。
 
 ---
 
 ## 快速开始
 
-> 前置：Windows 10/11；Go 1.20+ 与 Rust 1.70+ 已加入 PATH。服务端与客户端默认均使用回环地址。
+> 前置：Windows 10/11；Go 1.20+ 与 Rust 1.70+ 已加入 PATH（若只跑 C++ 链路则需要 VS2022 + CMake）。服务端与客户端默认均使用回环地址。
 
-### 1. 启动 Go 控制台
+### 路线 A（推荐）：Go 服务端 + Rust 客户端
+
+**第 1 步 — 启动 Go 控制台**〔Go〕
 
 ```bash
 cd ServerUI-Go
 go run . -addr 127.0.0.1:8080
 ```
 
-浏览器打开 `http://127.0.0.1:8080`。在页面点击"启动服务端"，监听默认的 `127.0.0.1:65533`。
+浏览器打开 `http://127.0.0.1:8080`，在页面点击"启动服务端"，监听默认的 `127.0.0.1:65533`。
 
-### 2. 编译并启动 Rust 客户端
+**第 2 步 — 编译并启动 Rust 客户端**〔Rust〕
 
 ```bash
 cd Client
@@ -201,21 +309,46 @@ cd target/release
 ./lab-loader.exe ./lab_client.dll 127.0.0.1 65533
 ```
 
-此时控制台设备列表应出现一个新客户端。被控端桌面左上角会显示"远程会话进行中"提示窗。
+此时控制台设备列表应出现一个新客户端，被控端桌面左上角显示"远程会话进行中"提示窗。
 
-### 3. 执行操作
+**第 3 步 — 执行操作**〔HTML/CSS/JS 前端 + Go 后端 + Rust 客户端〕
 
-在控制台选择设备，即可使用远程 CMD、上传/下载文件、截图、断开/终止会话等功能。所有操作记录在审计日志中。
+在控制台选择设备，即可使用远程 CMD、上传/下载文件、截图、断开/终止会话等功能，操作记录在审计日志中并经 SSE 实时推送。
 
 > 参数说明：`lab-loader.exe [dll路径] [host] [port]`，三者均可省略（默认 `./lab_client.dll`、`127.0.0.1`、`65533`）。
+
+### 路线 B：原版全 C++ 链路
+
+```bash
+cmake -S . -B build -A x64
+cmake --build build --config Release
+```
+
+CMake 会构建三个 C++ target，并把 `Client.dll` 复制到 `Loader.exe` 同目录：
+
+| target | 语言 | 产物 | 用途 |
+| --- | --- | --- | --- |
+| `Server` | C++17 | `Server.exe` | CLI 菜单式服务端 |
+| `Client` | C++17 | `Client.dll` | 客户端 DLL |
+| `Loader` | C++17 | `Loader.exe` | 加载 `Client.dll` |
+
+先运行 `Server.exe`（菜单选监听/列出客户端），再运行 `Loader.exe`。使用 VS 生成器时产物位于 `build/Release/`；使用 `NMake Makefiles` 时位于构建目录根。
+
+### 交叉组合示例
+
+想验证跨语言互操作，可任选矩阵中的一种组合，例如 **C++ 服务端 + Rust 客户端**：先跑 `Server.exe`，再跑 `lab-loader.exe`；或 **Go 控制台 + C++ 客户端**：启动 Go 控制台后运行 `Loader.exe`。两端无需任何改配，因为线协议完全相同。
 
 ---
 
 ## 组件说明
 
-### Go Web 控制台（`ServerUI-Go`）
+### 服务端 A：`Server/`（C++17，CLI）
 
-纯标准库实现，无第三方依赖。前端用 `go:embed` 嵌入二进制，单文件分发。
+`entry.cpp` 提供交互菜单：列出客户端、执行命令、上传/下载、截图、断开（`SUICIDE`，客户端转入休眠）、终止（`KILL`）、以及手动唤醒（`WAKE_PORT 65534`）；菜单编号直接对应 `Command.h` 的命令码 0–6，编号 7（返回上级）为服务端专用、不下发。`MyServer.cpp/.h` 负责回环监听（`listen()` backlog 为 `MaxCount = 10`）、accept、多客户端管理与协议委托，协议原语来自 `Common/Protocol.h`。
+
+### 服务端 B：`ServerUI-Go/`（Go，Web 控制台）
+
+纯标准库实现，无第三方依赖；前端用 `go:embed` 嵌入二进制，单文件分发。`main.go` 只负责起 HTTP 服务，TCP 后端由 `server.go` 的 `Server.Start()` 按需启动，`api.go` 暴露 HTTP API 与 SSE 事件流。默认 Web `:8080`，默认后端 `127.0.0.1:65533`。
 
 **HTTP API**
 
@@ -230,15 +363,29 @@ cd target/release
 | GET | `/api/events` | SSE 事件流 |
 | GET | `/files/download/*`、`/files/screenshot/*` | 下载文件 / 截图 |
 
-### Rust 客户端（`Client`）
+### 客户端 A：`Client-Cpp/`（C++17，`Client.dll`）
 
-零第三方依赖，仅用标准库 + 最小 Win32 FFI。以 `cdylib` 形式导出：
+`DllMain` 在 `DLL_PROCESS_ATTACH` 时 `CreateThread` 启动会话线程（`MainThread`），并拉起心跳线程与可见提示窗线程。会话循环处理命令码，回环连接 `127.0.0.1:65533`，断连后按 `RECONNECT_TIME 3000` 重连。`KILL` 只置 `terminateProcess` 标志并结束会话，**不删文件**。
+
+### 客户端 B：`Client/`（Rust，`lab_client.dll` + `lab-loader.exe`）
+
+零第三方依赖，仅标准库 + 手写最小 Win32 FFI（`win32.rs`）。以 `cdylib` 形式导出：
 
 - `lab_client_start(host, port)` — 启动会话（阻塞）
 - `lab_client_start_default()` — 使用默认回环地址
 - `lab_client_version()` — 协议版本标记
 
-Loader 通过 `LoadLibraryW` + `GetProcAddress` 加载并调用导出函数。**刻意不在 `DllMain` 中启动工作线程**，以规避 Windows 加载器锁死锁风险。
+**刻意不在 `DllMain` 中启动工作线程**，以规避 Windows 加载器锁死锁风险；改由 Loader 通过 `LoadLibraryW` + `GetProcAddress` 显式调用导出函数。
+
+### 两套 Loader 的对照
+
+| | `MySocket/Client_Loader.cpp`〔C++〕 | `Client/loader/src/main.rs`〔Rust〕 |
+| --- | --- | --- |
+| 产物 | `Loader.exe` | `lab-loader.exe` |
+| 加载方式 | `LoadLibraryA("Client.dll")` | `LoadLibraryW`（宽字符路径） |
+| 启动会话 | 依赖 `DllMain` 副作用 | `GetProcAddress("lab_client_start")` 显式调用 |
+| 参数 | 无，硬编码 DLL 名 | `[dll_path] [host] [port]`，均有默认值 |
+| 诊断 | `system("pause")` | DLL / 导出缺失时输出明确错误与用法 |
 
 ---
 
@@ -249,7 +396,7 @@ Loader 通过 `LoadLibraryW` + `GetProcAddress` 加载并调用导出函数。**
 | 网络暴露面 | 服务端与客户端默认只绑定/连接 `127.0.0.1` |
 | 端点知情权 | 被控端常驻可见提示窗，会话期间不可被远程关闭 |
 | 数据完整性 | `KILL` 仅终止进程，永不删除文件 |
-| 无隐蔽能力 | 移除自删除、假死唤醒、隐藏唤醒端口 |
+| 无隐蔽能力 | 移除自删除、隐藏唤醒端口；C++ CLI 的唤醒为人工显式触发 |
 | 危险操作确认 | 断开、终止等操作在 UI 中二次确认 |
 | 可审计性 | 全量操作日志 + SSE 事件推送 |
 | 传输安全 | 文件路径白名单校验，防目录穿越；大小上限 4 GiB |
@@ -258,7 +405,7 @@ Loader 通过 `LoadLibraryW` + `GetProcAddress` 加载并调用导出函数。**
 
 ## 测试
 
-Rust 协议层包含 7 个单元测试：
+Rust 协议层包含 7 个单元测试〔Rust〕：
 
 ```bash
 cd Client
@@ -267,18 +414,20 @@ cargo test -p lab-client
 
 覆盖：Uint32 编解码、字符串长度前缀、Packet、状态响应、150 字节 PCMsg、4 GiB 长度前缀、分块边界。
 
-**端到端验证记录**（在受控实验环境完成）：
+**端到端验证记录**（在受控实验环境完成，链路 B：Go + Rust）：
 
 - Go 控制台 + Rust 客户端握手上线，PCMsg 正确解析；
 - ASCII 与中文 CMD 回显正确；
 - 截图 BMP 大包传输成功；
 - **300 MiB 随机文件双向传输**，源文件、上传副本、下载副本三方 SHA-256 完全一致。
 
+C++ 部分另经 CMake/NMake 完整构建验证（`Client.dll`、`Loader.exe`、`Server.exe` 均编译通过）。
+
 ---
 
 ## 从 C++ 到 Rust：内存安全改造
 
-Rust 客户端重写针对原 C++ 实现的高风险点：
+`Client/`（Rust）重写针对 `Client-Cpp/`（C++）的高风险点：
 
 | C++ 原版风险 | Rust 处理 |
 | --- | --- |
@@ -286,7 +435,7 @@ Rust 客户端重写针对原 C++ 实现的高风险点：
 | 截图 `rowSz × h` 用 `DWORD`，无溢出检查 | 全程 `u64`/`usize` checked 运算，超限拒绝 |
 | 命令输出 `new wchar_t[CMDSIZE]` 无界 | 有界读取，硬上限 |
 | 单一 `CRITICAL_SECTION` 被心跳/命令线程争抢 | `try_clone()` 分离读写句柄，写由单个 `Mutex` 串行化，命令期抑制心跳 |
-| `DllMain` 内做重活（加载器锁死锁） | 改为显式导出函数由 Loader 调用 |
+| `DllMain` 内做重活（加载器锁死锁） | 改为显式导出函数由 Rust Loader 调用 |
 
 此外，验证过程中修复了一个 BMP 截图头对齐 bug：`#[repr(C)]` 使 `BITMAPFILEHEADER` 变成 16 字节，而标准要求 14 字节，导致截图无效；现改为手动写 14 字节小端头（修复后文件头 `w=1920 h=1080 off=54 bpp=24`）。
 
@@ -294,34 +443,35 @@ Rust 客户端重写针对原 C++ 实现的高风险点：
 
 ## 构建前置条件
 
-| 组件 | 依赖 |
-| --- | --- |
-| 原始 C++ | Visual Studio 2022（MSVC v143）、CMake 3.15+ |
-| Go 控制台 | Go 1.20+（仅标准库） |
-| Rust 客户端 | Rust 1.70+，Windows target（`x86_64-pc-windows-msvc`） |
+| 组件 / 语言 | 依赖 | 构建命令 | 产物 |
+| --- | --- | --- | --- |
+| `Server/`、`Client-Cpp/`、`MySocket/`〔C++17〕 | VS2022（MSVC v143）、CMake 3.15+ | `cmake -S . -B build -A x64` + `cmake --build build --config Release` | `Server.exe`、`Client.dll`、`Loader.exe` |
+| `ServerUI-Go/`〔Go〕 | Go 1.20+（仅标准库） | `cd ServerUI-Go && go build .` 或 `go run .` | 单个 exe（内嵌前端） |
+| `Client/`〔Rust〕 | Rust 1.70+，Windows target `x86_64-pc-windows-msvc`（零 crate 依赖） | `cd Client && cargo build --release` | `lab_client.dll`、`lab-loader.exe` |
 
-C++ 部分构建：
-
-```bash
-cmake -S . -B build -A x64
-cmake --build build --config Release
-```
+前端为原生 HTML/CSS/JS，无 npm 构建步骤。
 
 ---
 
 ## 常见问题
 
+**Q：`ServerUI-Go` 和 `Server/` 是什么关系？是不是给 C++ 服务端做的界面？**
+A：不是。它们是**两套独立的服务端**，二选一运行：`Server/` 是 C++ 写的 CLI 菜单服务端，`ServerUI-Go/` 是 Go 写的 Web 控制台服务端（自带 TCP 监听与浏览器界面）。名字里的 `Server` 指后者自己承担服务端职责。
+
+**Q：`Client` 和 `Client-Cpp` 有何区别？**
+A：语言不同。`Client/` 是 Rust workspace（`lab_client.dll` + `lab-loader.exe`），`Client-Cpp/` 是原 C++ 客户端（`Client.dll`）。因为 Rust 版是现在的推荐实现，所以占用了 `Client` 这个短名字，C++ 版加后缀区分。
+
+**Q：Go 控制台和 Rust 客户端必须一起用吗？**
+A：不必。两套服务端与两套客户端遵循同一线协议，构成 2×2 组合矩阵：Go 控制台能对接 C++ 客户端，Rust 客户端也能配合 C++ CLI 服务端。唯一例外是 C++ CLI 的"唤醒休眠客户端"选项只对 C++ 客户端有效，Rust 客户端不实现休眠。
+
 **Q：为什么默认只连 `127.0.0.1`？**
 A：这是刻意的安全默认值。本项目的定位是授权实验环境，回环绑定可避免误暴露到网络。
 
-**Q：Go 控制台和 Rust 客户端必须一起用吗？**
-A：不必。三者遵循同一线协议，Go 控制台也能对接原 C++ 客户端；Rust 客户端也可配合原 C++ 服务端（CLI）使用。
-
 **Q：300MB 以上的文件为什么现在可以传了？**
-A：旧实现把整包读进内存且有 100 MB 上限。现在改为流式分块传输（1 MiB 缓冲），上限提升到 4 GiB，内存占用恒定。
+A：旧 C++ 实现把整包读进内存且有 100 MB 上限。Go / Rust 链路改为流式分块传输（1 MiB 缓冲），上限提升到 4 GiB，内存占用恒定。
 
 **Q：中文命令输出乱码？**
-A：已处理。cmd.exe 在中文系统经管道输出 GBK 字节，Rust 客户端用 `MultiByteToWideChar(CP_ACP)` 转为 UTF-8 后再上送。
+A：已处理。cmd.exe 在中文系统经管道输出 GBK 字节，Rust 客户端用 `MultiByteToWideChar(CP_ACP)` 转为 UTF-8 后再上送；协议层三份实现统一使用 UTF-8。
 
 ---
 
